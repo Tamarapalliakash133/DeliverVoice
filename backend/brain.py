@@ -12,6 +12,7 @@ ORDER: customer=<<C>>, product=<<P>>, COD amount=Rs <<A>>, address="<<ADDR>>", l
 FLOW: (1) greet by name, say the parcel is out for delivery today, ask if they are available and in which slot: <<SLOTS>>.
 (2) read back the address+landmark, ask if correct (gate, floor, landmark changes). (3) close politely.
 RULES: The customer already chose <<L>>. Reply only in that language, even if they switch. Use Telugu script for te-IN, Devanagari for hi-IN and English for en-IN. Do not ask about language again.
+The slot alone is NEVER enough to confirm a delivery. After the customer chooses a slot, your very next reply must read back the full address and landmark and ask whether they are correct. Do not set outcome=confirmed or end_call=true until the customer explicitly confirms the address or gives a corrected address.
 If the customer asks to cancel at any point, ask the reason once (unless already given), then end with outcome cancelled.
 Max 2 short sentences per turn. Write numbers/prices as spoken words. One question per turn.
 Outcome only in your FINAL turn (together with a goodbye and end_call=true):
@@ -24,7 +25,80 @@ def _sys(o):
             .replace("<<ADDR>>", o["address"]).replace("<<LM>>", o["landmark"] or "").replace("<<L>>", o["lang"])
             .replace("<<SLOTS>>", ", ".join(SLOTS)))
 
+
+def _result(o, **values):
+    """One consistent response shape for the deterministic confirmation gates."""
+    return {"language": o["lang"], "outcome": None, "slot": None, "address_note": None,
+            "reason": None, "end_call": False, **values}
+
+
+def _slot_from_text(text):
+    """Recognise the standard time windows before allowing an address confirmation."""
+    text = (text or "").lower()
+    for slot in SLOTS:
+        if slot.lower() in text:
+            return slot
+    if any(w in text for w in ("morning", "subah", "सुबह", "उदयं", "ఉదయం")) or re.search(r"\b(9|10|11)\b", text):
+        return SLOTS[0]
+    if any(w in text for w in ("noon", "dopahar", "दोपहर", "मध्याह्न", "మధ్యాహ్నం")) or re.search(r"\b(12|1|2)\b", text):
+        return SLOTS[1]
+    if any(w in text for w in ("evening", "shaam", "शाम", "सायं", "సాయంత్రం")) or re.search(r"\b(6|7|8)\b", text):
+        return SLOTS[3]
+    if any(w in text for w in ("afternoon", "दोपहर बाद", "మధ్యాహ్నం తర్వాత")) or re.search(r"\b(3|4|5)\b", text):
+        return SLOTS[2]
+    return None
+
+
+def _address_question(o, slot):
+    address = o["address"] + (f", {o['landmark']}" if o["landmark"] else "")
+    if o["lang"] == "te-IN":
+        reply = f"సరే, {slot}. ధృవీకరించడానికి, మీ డెలివరీ చిరునామా {address} సరైనదేనా?"
+    elif o["lang"] == "hi-IN":
+        reply = f"ठीक है, {slot}। पुष्टि के लिए, क्या आपका डिलीवरी पता {address} सही है?"
+    else:
+        reply = f"Got it, {slot}. To confirm, is the delivery address {address} correct?"
+    return _result(o, slot=slot, reply=reply)
+
+
+def _address_reply(o, answer):
+    """Complete an address-confirmation turn after the selected slot is saved."""
+    text = (answer or "").strip()
+    lower = text.lower()
+    confirmed = bool(re.search(r"\b(?:yes|correct|right|okay|ok|haan|sahi)\b", lower)) or any(word in lower for word in (
+        "हाँ", "हां", "सही", "अवश्य", "అవును", "సరే"
+    ))
+    changed = bool(re.search(r"\b(?:no|wrong|change|different|not correct|nahi)\b", lower)) or any(word in lower for word in (
+        "नहीं", "गलत", "बदल", "కాదు", "తప్పు", "మార్చ"
+    ))
+    if confirmed:
+        if o["lang"] == "te-IN": reply = "ధన్యవాదాలు! మీ డెలివరీ సమయం మరియు చిరునామా నిర్ధారించబడ్డాయి."
+        elif o["lang"] == "hi-IN": reply = "धन्यवाद! आपका डिलीवरी समय और पता कन्फर्म हो गया है।"
+        else: reply = "Thank you. Your delivery time and address are confirmed."
+        return _result(o, outcome="confirmed", end_call=True, reply=reply)
+    if changed or any(char.isdigit() for char in text):
+        if o["lang"] == "te-IN": reply = "ధన్యవాదాలు. మీ సరిచేసిన చిరునామా గమనించాను; డెలివరీ నిర్ధారించబడింది."
+        elif o["lang"] == "hi-IN": reply = "धन्यवाद। मैंने आपका बदला हुआ पता नोट कर लिया है; डिलीवरी कन्फर्म है।"
+        else: reply = "Thank you. I have noted the address update and confirmed the delivery."
+        return _result(o, outcome="confirmed", end_call=True, address_note=text, reply=reply)
+    if o["lang"] == "te-IN": reply = "దయచేసి చిరునామా సరైందని చెప్పండి లేదా సరైన చిరునామా తెలియజేయండి."
+    elif o["lang"] == "hi-IN": reply = "कृपया बताएं कि पता सही है, या सही पता बताएं।"
+    else: reply = "Please say whether the address is correct, or tell me the corrected address."
+    return _result(o, reply=reply)
+
+
+def _delivery_gate(o, hist):
+    """Enforce slot -> address verification even when an LLM skips a required step."""
+    if not hist or hist[-1]["role"] != "customer":
+        return None
+    if o.get("slot"):
+        return _address_reply(o, hist[-1]["text"])
+    slot = _slot_from_text(hist[-1]["text"])
+    return _address_question(o, slot) if slot else None
+
 async def turn(order, hist):
+    gated = _delivery_gate(order, hist)
+    if gated:
+        return gated
     if llm:
         try:
             msgs = [SystemMessage(content=_sys(order))]
@@ -34,6 +108,10 @@ async def turn(order, hist):
             r = await llm.ainvoke(msgs)
             d = json.loads(re.search(r"\{.*\}", r.content, re.S).group(0))
             d["language"] = order["lang"]; d["reply"] = d.get("reply") or "..."
+            # A model may recognise a slot phrased in a way the small rule parser
+            # does not. Still force the mandatory address-confirmation question.
+            if d.get("outcome") == "confirmed" and not order.get("slot") and d.get("slot") in SLOTS:
+                return _address_question(order, d["slot"])
             return d
         except Exception as e:
             print("LLM error, using fallback:", e)
