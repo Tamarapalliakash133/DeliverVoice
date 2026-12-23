@@ -4,7 +4,7 @@ from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 
 SLOTS = ["9 AM - 12 PM", "12 PM - 3 PM", "3 PM - 6 PM", "6 PM - 9 PM"]
 KEY = os.getenv("RAPIDROUTER_API_KEY")
-llm = ChatOpenAI(model=os.getenv("RAPIDROUTER_LLM_MODEL", "google/gemini-2.5-flash"), api_key=KEY,
+llm = ChatOpenAI(model=os.getenv("RAPIDROUTER_LLM_MODEL", "openai/gpt-4o-mini"), api_key=KEY,
                  base_url=os.getenv("RAPIDROUTER_BASE_URL", "https://rapidrouter.ai/api/v1"), temperature=0.2, timeout=20) if KEY else None
 
 PROMPT = """You are DeliverCall, a polite voice agent phoning a customer on delivery day on behalf of the seller.
