@@ -1,11 +1,13 @@
-import os, io, re, wave, httpx, numpy as np
+import base64, os, io, re, wave, httpx, numpy as np
 
 
 RR_KEY = os.getenv("RAPIDROUTER_API_KEY")
 RR_BASE = os.getenv("RAPIDROUTER_BASE_URL", "https://rapidrouter.ai/api/v1").rstrip("/")
 TTS_MODEL = os.getenv("SARVAM_TTS_MODEL", "sarvam/bulbul-v3")
 STT_MODEL = os.getenv("SARVAM_STT_MODEL", "sarvam/saarika-v2")
-VOICE = os.getenv("SARVAM_VOICE", "ritu")
+VOICE = os.getenv("SARVAM_VOICE", "aditya").strip().lower()
+if TTS_MODEL == "sarvam/bulbul-v3" and VOICE in ("", "shlok"):
+    VOICE = "aditya"
 LANGUAGE = os.getenv("SARVAM_LANGUAGE", "en-IN")
 def _env(k, d=""): return (os.getenv(k) or d).strip().strip("\"'")
 VB = dict(id=_env("VOBIZ_AUTH_ID"), token=_env("VOBIZ_AUTH_TOKEN"), caller=_env("VOBIZ_FROM_NUMBER"),
@@ -53,7 +55,12 @@ async def tts(text, lang):
             json={"model": TTS_MODEL, "input": text, "voice": VOICE, "language": lang or LANGUAGE,
                   "response_format": "wav"})
     if r.status_code >= 400: raise RuntimeError(f"RapidRouter Sarvam TTS {r.status_code}: {r.text[:200]}")
-    return _resample(np.frombuffer(_pcm(r.content), dtype=np.int16), SR, CALL_SR).tobytes()
+    audio = r.content
+    if "application/json" in r.headers.get("content-type", ""):
+        audio = base64.b64decode(r.json()["data"]["audio"], validate=True)
+    if not audio.startswith(b"RIFF"):
+        raise RuntimeError("RapidRouter TTS did not return WAV audio")
+    return _resample(np.frombuffer(_pcm(audio), dtype=np.int16), SR, CALL_SR).tobytes()
 
 async def stt(pcm, lang):
     """RapidRouter Sarvam STT. pcm = PCM16 @ CALL_SR."""
@@ -61,11 +68,12 @@ async def stt(pcm, lang):
     buf = io.BytesIO(); w = wave.open(buf, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes(pcm); w.close()
     async with httpx.AsyncClient(timeout=30) as c:
         r = await c.post(f"{RR_BASE}/audio/transcriptions", headers={"Authorization": f"Bearer {RR_KEY}"},
-                         files={"file": ("a.wav", buf.getvalue(), "audio/wav")},
-                         data={"model": STT_MODEL, "response_format": "json", **({"language": lang} if lang else {})})
+                         json={"model": STT_MODEL, "audio_b64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                               **({"language": lang} if lang else {})})
     if r.status_code >= 400: raise RuntimeError(f"RapidRouter Sarvam STT {r.status_code}: {r.text[:200]}")
     d = r.json()
-    return (d.get("text") or d.get("transcript") or (d.get("data") or {}).get("text") or "").strip()
+    data = d.get("data") or d
+    return (data.get("text") or data.get("transcript") or "").strip()
 
 
 def norm_phone(p):
