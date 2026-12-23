@@ -71,6 +71,7 @@ function showLogin(error = "") {
 function startApp() {
   $("#login-page").hidden = true;
   $("#app-shell").hidden = false;
+  window.scrollTo(0, 0);
   configStop = poll(() => api("/config"), c => { cfg = c || {}; renderHeader(); }, 15000);
   switchTab("agent");
 }
