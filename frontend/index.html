@@ -10,11 +10,27 @@
 </head>
 <body>
   <section class="login-page" id="login-page" aria-labelledby="login-title">
+    <div class="login-shell">
+      <aside class="login-story" aria-label="DeliverCall overview">
+        <div class="story-brand"><span class="story-logo" aria-hidden="true">DC</span><span>DeliverCall</span></div>
+        <div class="story-copy">
+          <p class="eyebrow">DELIVERY OPERATIONS</p>
+          <h2>Every delivery,<br/>right on time.</h2>
+          <p>Keep your customers informed, confirm every stop, and make your delivery day run smoothly.</p>
+        </div>
+        <div class="route-illustration" aria-hidden="true">
+          <span class="route-line route-line-one"></span><span class="route-line route-line-two"></span>
+          <span class="route-stop stop-one"></span><span class="route-stop stop-two"></span><span class="route-stop stop-three"></span>
+          <span class="route-van">➜</span>
+        </div>
+        <div class="story-status"><span class="status-dot"></span><div><strong>Delivery desk, simplified</strong><small>Calls, route updates and outcomes in one place.</small></div></div>
+      </aside>
     <form class="login-card" id="login-form">
       <div class="login-mark" aria-hidden="true">📦</div>
-      <div>
-        <h1 id="login-title">Welcome to DeliverCall</h1>
-        <p>Sign in to manage delivery calls and order updates.</p>
+      <div class="login-copy">
+        <p class="eyebrow">SECURE TEAM ACCESS</p>
+        <h1 id="login-title">Welcome back</h1>
+        <p>Sign in to manage your delivery calls and customer updates.</p>
       </div>
       <label for="login-phone">Mobile number</label>
       <input id="login-phone" name="phone" type="tel" inputmode="numeric" autocomplete="username" placeholder="Enter mobile number" required />
@@ -24,8 +40,10 @@
         <button class="password-toggle" id="password-toggle" type="button" aria-label="Show password">Show</button>
       </div>
       <p class="login-error" id="login-error" role="alert" aria-live="polite"></p>
-      <button class="btn login-submit" type="submit">Log in</button>
+      <button class="btn login-submit" type="submit"><span>Sign in to dashboard</span><span aria-hidden="true">→</span></button>
+      <p class="login-footer">Protected workspace for your delivery operations.</p>
     </form>
+    </div>
   </section>
   <div id="app-shell" hidden>
   <header>
@@ -40,6 +58,6 @@
   </header>
   <div id="view"></div>
   </div>
-  <script src="app.js?v=login-v2"></script>
+  <script src="app.js?v=login-v3"></script>
 </body>
 </html>
