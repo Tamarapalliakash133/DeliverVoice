@@ -51,6 +51,30 @@ const view = $("#view");
 let cfg = {};
 let stops = [];
 let tab = null;
+let configStop = null;
+
+// Demo-only credentials: this is a browser-side gate, not production authentication.
+const DEMO_LOGIN = { phone: "9063807338", password: "Akash@123" };
+const LOGIN_KEY = "delivercall-demo-authenticated";
+
+function showLogin(error = "") {
+  stops.forEach(s => s()); stops = [];
+  configStop?.(); configStop = null;
+  tab = null;
+  view.innerHTML = "";
+  $("#app-shell").hidden = true;
+  $("#login-page").hidden = false;
+  $("#login-error").textContent = error;
+  $("#login-password").value = "";
+  $("#login-phone").focus();
+}
+
+function startApp() {
+  $("#login-page").hidden = true;
+  $("#app-shell").hidden = false;
+  configStop = poll(() => api("/config"), c => { cfg = c || {}; renderHeader(); }, 15000);
+  switchTab("agent");
+}
 
 function renderHeader() {
   const pill = $("#pill-mode");
@@ -224,7 +248,33 @@ function mountDash() {
   stops.push(poll(() => api("/orders"), renderOrders));
 }
 
-// ---------- boot ----------
+// ---------- login and boot ----------
+$("#login-form").addEventListener("submit", e => {
+  e.preventDefault();
+  const phone = $("#login-phone").value.replace(/\D/g, "");
+  const password = $("#login-password").value;
+  if (phone !== DEMO_LOGIN.phone || password !== DEMO_LOGIN.password) {
+    $("#login-error").textContent = "Incorrect mobile number or password.";
+    return;
+  }
+  sessionStorage.setItem(LOGIN_KEY, "true");
+  $("#login-error").textContent = "";
+  startApp();
+});
+
+$("#password-toggle").addEventListener("click", () => {
+  const input = $("#login-password");
+  const visible = input.type === "text";
+  input.type = visible ? "password" : "text";
+  $("#password-toggle").textContent = visible ? "Show" : "Hide";
+  $("#password-toggle").setAttribute("aria-label", visible ? "Show password" : "Hide password");
+});
+
 document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => switchTab(b.dataset.tab)));
-poll(() => api("/config"), c => { cfg = c || {}; renderHeader(); }, 15000);
-switchTab("agent");
+$("#logout").addEventListener("click", () => {
+  sessionStorage.removeItem(LOGIN_KEY);
+  showLogin();
+});
+
+if (sessionStorage.getItem(LOGIN_KEY) === "true") startApp();
+else showLogin();

@@ -236,6 +236,12 @@ async def vobiz_hangup(request: Request, order_id: int):
 
 # ---------- Vobiz bidirectional voice stream (mu-law 8 kHz, JSON over WebSocket) ----------
 SR = voice.CALL_SR; CHUNK = 160   # 20 ms of mu-law @ 8 kHz
+# Energy VAD is deliberately lightweight for the 8 kHz telephony stream. Tune these
+# per deployment if the line noise or microphone level differs from the defaults.
+VAD_RMS = float(os.getenv("VAD_RMS", "400"))
+VAD_START_MS = float(os.getenv("VAD_START_MS", "150"))
+VAD_END_MS = float(os.getenv("VAD_END_MS", "700"))
+VAD_MAX_UTTERANCE_MS = float(os.getenv("VAD_MAX_UTTERANCE_MS", "15000"))
 
 @app.websocket("/ws/vobiz/{order_id}")
 async def ws_vobiz_id(ws: WebSocket, order_id: int): await vobiz_stream(ws, order_id)
@@ -245,18 +251,52 @@ async def ws_vobiz(ws: WebSocket, order_id: int | None = None): await vobiz_stre
 
 async def vobiz_stream(ws: WebSocket, order_id):
     await ws.accept(); print("[WS] Vobiz connected, order_id =", order_id)
-    sid = None; busy = True; speech = bytearray(); sil_ms = 0.0; voice_ms = 0.0
+    sid = None; speech = bytearray(); sil_ms = 0.0; voice_ms = 0.0
+    active_task = None
+    playback_generation = 0
     if order_id: connected.add(order_id)
 
     async def say(text, lang):
         return await play(await voice.tts(text, lang))
 
     async def play(pcm):
+        """Queue 20 ms chunks, stopping immediately if the caller barges in."""
+        generation = playback_generation
         u = voice.pcm_to_ulaw(pcm)
         for i in range(0, len(u), CHUNK):
+            if generation != playback_generation:
+                return 0.0
             await ws.send_text(json.dumps({"event": "playAudio", "streamId": sid,
                 "media": {"contentType": "audio/x-mulaw", "sampleRate": SR, "payload": base64.b64encode(u[i:i + CHUNK]).decode()}}))
-        return len(u) / SR   # seconds of audio queued
+        return len(u) / SR if generation == playback_generation else 0.0
+
+    def agent_busy():
+        return active_task is not None and not active_task.done()
+
+    def start_agent_task(coro):
+        """Track the one agent turn that may be interrupted by caller speech."""
+        nonlocal active_task
+        task = asyncio.create_task(coro)
+        active_task = task
+
+        def finished(done_task):
+            nonlocal active_task
+            if active_task is done_task:
+                active_task = None
+
+        task.add_done_callback(finished)
+
+    async def interrupt_agent():
+        """Flush Vobiz playback and cancel TTS/LLM work for a caller barge-in."""
+        nonlocal active_task, playback_generation
+        playback_generation += 1
+        # clearAudio removes audio already queued at Vobiz; the generation check in
+        # play() prevents the cancelled task from adding further chunks afterwards.
+        if sid:
+            await ws.send_text(json.dumps({"event": "clearAudio", "streamId": sid}))
+        task, active_task = active_task, None
+        if task and not task.done():
+            task.cancel()
 
     start = None
 
@@ -266,7 +306,7 @@ async def vobiz_stream(ws: WebSocket, order_id):
         await asyncio.sleep(await play(bytes(4000).join(clips)))
 
     async def respond(pcm):
-        nonlocal busy, start
+        nonlocal start
         done = False
         try:
             o = db.get(order_id)
@@ -290,14 +330,11 @@ async def vobiz_stream(ws: WebSocket, order_id):
             await asyncio.sleep(0.5)
             try: await ws.close()
             except Exception: pass
-        busy = False
 
     async def greet():
-        nonlocal busy
         try:
             await menu()
         except Exception as e: print("greeting error:", e)
-        busy = False
 
     try:
         while True:
@@ -309,20 +346,29 @@ async def vobiz_stream(ws: WebSocket, order_id):
                     order_id = _calling_order()
                     if order_id is None: print("[WS] no order for this call"); await ws.close(); return
                     connected.add(order_id)
-                asyncio.create_task(greet())
-            elif ev == "media" and not busy:
+                start_agent_task(greet())
+            elif ev == "media":
                 a = voice.ulaw_to_pcm(base64.b64decode(m["media"]["payload"]))
                 ms = len(a) / (SR / 1000)
                 rms = float(np.sqrt(np.mean(a.astype(np.float32) ** 2))) if len(a) else 0
-                if rms > 400: voice_ms += ms; sil_ms = 0; speech += a.tobytes()
+                if rms > VAD_RMS:
+                    voice_ms += ms; sil_ms = 0; speech += a.tobytes()
+                    # Keep receiving caller audio while the AI speaks. Once enough
+                    # consecutive voice frames arrive, stop the queued TTS at once.
+                    if agent_busy() and voice_ms >= VAD_START_MS:
+                        print("[VAD] caller barge-in; clearing AI playback")
+                        await interrupt_agent()
                 elif voice_ms: sil_ms += ms; speech += a.tobytes()
-                if voice_ms >= 150 and (sil_ms >= 700 or len(speech) > SR * 2 * 15):
+                if voice_ms and voice_ms < VAD_START_MS and sil_ms >= VAD_END_MS:
+                    # Short clicks/noise should not be retained for a later utterance.
+                    speech, voice_ms, sil_ms = bytearray(), 0.0, 0.0
+                if not agent_busy() and voice_ms >= VAD_START_MS and (sil_ms >= VAD_END_MS or len(speech) >= SR * 2 * VAD_MAX_UTTERANCE_MS / 1000):
                     pcm, speech, voice_ms, sil_ms = bytes(speech), bytearray(), 0.0, 0.0
-                    busy = True
-                    asyncio.create_task(respond(pcm))
+                    start_agent_task(respond(pcm))
             elif ev == "stop": break
     except WebSocketDisconnect: pass
     finally:
+        if active_task and not active_task.done(): active_task.cancel()
         o = db.get(order_id) if order_id else None
         if o and o["status"] == "calling":
             has_reply = any(h["role"] == "customer" for h in json.loads(o["transcript"]))

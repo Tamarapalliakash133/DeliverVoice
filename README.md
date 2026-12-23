@@ -18,12 +18,15 @@ uvicorn backend.main:app --port 8000      # UI + API at http://localhost:8000
 | `PUBLIC_BASE_URL` | your current ngrok https URL (`ngrok http 8000`) |
 | `DEMO_PHONE` | **full** number, `+91` + 10 digits. Every call rings this instead of the customer |
 | `GNANI_API_KEY`, `OPENROUTER_API_KEY` | speech + LLM |
+| `VAD_RMS`, `VAD_START_MS`, `VAD_END_MS` | Optional barge-in tuning. Defaults: `400`, `150`, and `700`; lower the RMS threshold for quiet callers, raise it for noisy lines. |
 
 ## How a call works
 1. **Start calling customers** -> backend `POST https://api.vobiz.ai/api/v1/Account/{auth_id}/Call/` with `answer_url=<PUBLIC_BASE_URL>/vobiz/answer?order_id=N`.
 2. Phone rings. When answered, Vobiz fetches `/vobiz/answer`; we reply with XML containing a bidirectional `<Stream>` (mu-law 8 kHz) pointing to `wss://.../ws/vobiz/N`, followed by `<Hangup/>`.
 3. Over that WebSocket: `media` events (customer audio) -> Prisma STT -> LLM -> Timbre TTS -> `playAudio` events.
 4. Call ends -> outcome saved -> dashboard updates. No answer -> `/vobiz/hangup` marks it, retry after `RETRY_MINUTES`, then SMS fallback (logged only; Vobiz SMS not wired).
+
+If the customer starts speaking while the agent is playing TTS, the energy VAD confirms speech after `VAD_START_MS` and sends Vobiz `clearAudio`. This flushes queued audio, cancels the current agent task, and records the caller's new turn after they pause for `VAD_END_MS`.
 
 No Vobiz Application needs to be configured for outbound calls, because the answer URL is passed per call.
 

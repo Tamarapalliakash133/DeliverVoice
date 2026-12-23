@@ -9,6 +9,25 @@
   <link rel="stylesheet" href="style.css"/>
 </head>
 <body>
+  <section class="login-page" id="login-page" aria-labelledby="login-title">
+    <form class="login-card" id="login-form">
+      <div class="login-mark" aria-hidden="true">📦</div>
+      <div>
+        <h1 id="login-title">Welcome to DeliverCall</h1>
+        <p>Sign in to manage delivery calls and order updates.</p>
+      </div>
+      <label for="login-phone">Mobile number</label>
+      <input id="login-phone" name="phone" type="tel" inputmode="numeric" autocomplete="username" placeholder="Enter mobile number" required />
+      <label for="login-password">Password</label>
+      <div class="password-field">
+        <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Enter password" required />
+        <button class="password-toggle" id="password-toggle" type="button" aria-label="Show password">Show</button>
+      </div>
+      <p class="login-error" id="login-error" role="alert" aria-live="polite"></p>
+      <button class="btn login-submit" type="submit">Log in</button>
+    </form>
+  </section>
+  <div id="app-shell" hidden>
   <header>
     <div class="logo"><i>📦</i>DeliverCall</div>
     <nav>
@@ -17,8 +36,10 @@
     </nav>
     <span class="pill" id="pill-mode"><span class="dot"></span><span id="pill-mode-text">Calls not connected</span></span>
     <span class="pill" id="pill-llm">Rules mode</span>
+    <button class="btn sm ghost logout" id="logout" type="button">Log out</button>
   </header>
   <div id="view"></div>
+  </div>
   <script src="app.js"></script>
 </body>
 </html>
