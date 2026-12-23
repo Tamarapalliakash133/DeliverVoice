@@ -55,7 +55,6 @@ let configStop = null;
 
 // Demo-only credentials: this is a browser-side gate, not production authentication.
 const DEMO_LOGIN = { phone: "9063807338", password: "Akash@123" };
-const LOGIN_KEY = "delivercall-demo-authenticated";
 
 function showLogin(error = "") {
   stops.forEach(s => s()); stops = [];
@@ -257,7 +256,6 @@ $("#login-form").addEventListener("submit", e => {
     $("#login-error").textContent = "Incorrect mobile number or password.";
     return;
   }
-  sessionStorage.setItem(LOGIN_KEY, "true");
   $("#login-error").textContent = "";
   startApp();
 });
@@ -272,9 +270,8 @@ $("#password-toggle").addEventListener("click", () => {
 
 document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => switchTab(b.dataset.tab)));
 $("#logout").addEventListener("click", () => {
-  sessionStorage.removeItem(LOGIN_KEY);
   showLogin();
 });
 
-if (sessionStorage.getItem(LOGIN_KEY) === "true") startApp();
-else showLogin();
+// Always begin at the demo login screen; there is no persisted session or database.
+showLogin();
