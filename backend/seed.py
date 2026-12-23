@@ -1,6 +1,4 @@
 import backend.db as db
-def guess_lang(pin):  # English only
-    return "en-IN"
 
 ROWS = [
  ("Ravi Kumar","+919000000001","Flat 302, Sri Sai Residency, Benz Circle, Vijayawada","Near Benz Circle metro pillar","520010","Bluetooth Speaker",1499),
@@ -20,4 +18,4 @@ def run(force=False):
     for i, r in enumerate(ROWS):
         aid = 1 if i < 5 else 2
         db.q("insert into orders(agent_id,seq,customer,phone,address,landmark,pincode,product,amount,lang) values(?,?,?,?,?,?,?,?,?,?)",
-             (aid, i+1, *r[:5], r[5], r[6], guess_lang(r[4])))
+             (aid, i+1, *r[:5], r[5], r[6], ""))

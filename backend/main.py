@@ -1,7 +1,8 @@
 import os, sys, re, json, time, base64, asyncio
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # works from backend/ or project root
 from dotenv import load_dotenv
-load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"), override=False)
 import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
 from fastapi.responses import Response
@@ -14,7 +15,8 @@ import backend.seed as seed
 app = FastAPI()
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 RETRY = float(os.getenv("RETRY_MINUTES", "1")); MAXTRY = 2
-_base = (os.getenv("PUBLIC_WS_URL") or os.getenv("PUBLIC_BASE_URL") or "").strip().strip("\"'").rstrip("/")
+# On Render, keep call audio on the service that placed the call, not a local tunnel.
+_base = (os.getenv("RENDER_EXTERNAL_URL") or os.getenv("PUBLIC_WS_URL") or os.getenv("PUBLIC_BASE_URL") or "").strip().strip("\"'").rstrip("/")
 WS_URL = _base.replace("https://", "wss://").replace("http://", "ws://")
 HTTP_URL = WS_URL.replace("wss://", "https://").replace("ws://", "http://")
 LIVE = bool(WS_URL and voice.VOBIZ_OK)
@@ -22,7 +24,22 @@ OUT = {"confirmed", "rescheduled", "cancelled", "return_requested", "handoff"}
 sessions, runners, connected = {}, {}, set()
 DEMO = {"phone": os.getenv("DEMO_PHONE", "")}
 STATE = {"last_error": ""}   # last dial error, shown in the UI
-db.init(); seed.run(); db.q("update orders set lang='en-IN'")   # English only, also for existing rows
+db.init(); seed.run()
+
+MENU = {
+    "en-IN": "Would you like to speak in English?",
+    "te-IN": "మీరు తెలుగులో మాట్లాడాలనుకుంటున్నారా?",
+    "hi-IN": "क्या आप हिंदी में बात करना चाहेंगे?",
+}
+
+def choose_language(text):
+    names = {
+        "en-IN": r"\benglish\b|ఇంగ్లీష్|ఇంగ్లిష్|ఆంగ్ల|इंग्लिश|अंग्रेज़?ी",
+        "te-IN": r"\b(telugu|telegu)(lo)?\b|తెలుగు|तेलुग|तेलूग",
+        "hi-IN": r"\b(hindi|hindi mein|hindhi)\b|हिंदी|हिन्दी|హిందీ|హింది",
+    }
+    matches = [lang for lang, pattern in names.items() if re.search(pattern, text, re.I)]
+    return matches[0] if len(matches) == 1 else None
 
 def shape(o):
     o["transcript"] = json.loads(o["transcript"] or "[]"); return o
@@ -51,34 +68,41 @@ NOT_CANCEL_RE = re.compile(r"\b(don'?t|do not|not|never|no)\s+(want to\s+|wish t
 HAS_REASON_RE = re.compile(r"\b(because|since|as i|reason|too (late|expensive|costly)|found|cheaper|changed my mind|wrong|mistake|ordered by)\b", re.I)
 cancel_asked = set()   # orders where the agent already asked "why?" after a cancel request
 
-def cancel_turn(oid, text):
+def cancel_turn(oid, text, lang):
     """Deterministic cancel handling, so the dashboard updates the moment the customer asks to cancel."""
-    done = {"language": "en-IN", "outcome": "cancelled", "end_call": True, "slot": None, "address_note": None}
+    done = {"language": lang, "outcome": "cancelled", "end_call": True, "slot": None, "address_note": None}
     if oid in cancel_asked:                                   # this message is the reason
         cancel_asked.discard(oid)
         return {**done, "reason": text, "reply": "Thank you, I have noted that and cancelled your order. Have a nice day!"}
-    if CANCEL_RE.search(text) and not NOT_CANCEL_RE.search(text):
+    native_cancel = re.search(r"(రద్దు|క్యాన్సిల్|కాన్సిల్) చేయండి|(रद्द|कैंसिल|कैंसल) (करो|कर दें|कर दीजिए)", text)
+    if (CANCEL_RE.search(text) or native_cancel) and not NOT_CANCEL_RE.search(text):
         if HAS_REASON_RE.search(text):                        # reason already given in the same sentence
             return {**done, "reason": text, "reply": "Understood, I have cancelled your order. Have a nice day!"}
         cancel_asked.add(oid)
         db.update(oid, status="cancelled", reason="Customer asked to cancel")   # dashboard updates right now
-        return {"language": "en-IN", "outcome": None, "end_call": False, "slot": None, "address_note": None, "reason": "Customer asked to cancel",
+        return {"language": lang, "outcome": None, "end_call": False, "slot": None, "address_note": None, "reason": "Customer asked to cancel",
                 "reply": "Sure, I will cancel it. May I know the reason, please?"}
     return None
 
-async def handle_text(oid, text):
+async def handle_text(oid, text, start):
+    o = db.get(oid)
     add_msg(oid, "customer", text)
-    t = cancel_turn(oid, text)
+    t = cancel_turn(oid, text, o["lang"])
     if t:
+        if o["lang"] == "te-IN":
+            t["reply"] = "మీ ఆర్డర్ రద్దు చేశాను. ధన్యవాదాలు!" if t["end_call"] else "రద్దు చేయడానికి కారణం చెప్పగలరా?"
+        elif o["lang"] == "hi-IN":
+            t["reply"] = "आपका ऑर्डर रद्द कर दिया है। धन्यवाद!" if t["end_call"] else "क्या आप रद्द करने का कारण बता सकते हैं?"
         add_msg(oid, "agent", t["reply"]); return t, apply(oid, t)
-    t = await brain.turn(db.get(oid), json.loads(db.get(oid)["transcript"]))
+    t = await brain.turn(o, json.loads(db.get(oid)["transcript"])[start:])
     add_msg(oid, "agent", t["reply"])
     return t, apply(oid, t)
 
 # ---------- calling queue ----------
 async def place_call(o):
     oid = o["id"]; ev = asyncio.Event(); sessions[oid] = {"ev": ev}
-    db.update(oid, status="calling", attempts=o["attempts"] + 1, next_retry=None)
+    cancel_asked.discard(oid)
+    db.update(oid, status="calling", lang="", attempts=o["attempts"] + 1, next_retry=None)
     if LIVE:
         try:
             STATE["last_error"] = ""
@@ -116,7 +140,7 @@ async def run_queue(aid):
 @app.get("/api/config")
 def config():
     need = {"VOBIZ_AUTH_ID": voice.VB["id"], "VOBIZ_AUTH_TOKEN": voice.VB["token"], "VOBIZ_FROM_NUMBER": voice.VB["caller"],
-            "GNANI_API_KEY": voice.GK, "PUBLIC_BASE_URL": WS_URL}
+            "RAPIDROUTER_API_KEY": voice.RR_KEY, "PUBLIC_BASE_URL": WS_URL}
     return {"live_calls": LIVE, "llm": bool(brain.llm), "slots": brain.SLOTS, "missing": [k for k, v in need.items() if not v]}
 
 @app.get("/api/demo-phone")
@@ -130,7 +154,7 @@ def agents(): return db.q("select * from agents")
 
 @app.post("/api/agents/{aid}/start")
 async def start(aid: int):
-    if not LIVE: return {"error": "Live calling is not configured. Set VOBIZ_AUTH_ID, VOBIZ_AUTH_TOKEN, VOBIZ_FROM_NUMBER, GNANI_API_KEY and PUBLIC_BASE_URL in backend/.env and restart."}
+    if not LIVE: return {"error": "Live calling is not configured. Set VOBIZ_AUTH_ID, VOBIZ_AUTH_TOKEN, VOBIZ_FROM_NUMBER, RAPIDROUTER_API_KEY and PUBLIC_BASE_URL in .env and restart."}
     if not runners.get(aid): runners[aid] = True; asyncio.create_task(run_queue(aid))
     return {"running": True}
 
@@ -169,7 +193,7 @@ def stats():
 
 @app.post("/api/orders/{oid}/call")
 async def call_one(oid: int):
-    if not LIVE: return {"error": "Live calling is not configured. Set VOBIZ_AUTH_ID, VOBIZ_AUTH_TOKEN, VOBIZ_FROM_NUMBER, GNANI_API_KEY and PUBLIC_BASE_URL in backend/.env and restart."}
+    if not LIVE: return {"error": "Live calling is not configured. Set VOBIZ_AUTH_ID, VOBIZ_AUTH_TOKEN, VOBIZ_FROM_NUMBER, RAPIDROUTER_API_KEY and PUBLIC_BASE_URL in .env and restart."}
     o = db.get(oid)
     if o["status"] not in ("calling",): asyncio.create_task(place_call(o))
     return {"ok": True}
@@ -225,20 +249,41 @@ async def vobiz_stream(ws: WebSocket, order_id):
     if order_id: connected.add(order_id)
 
     async def say(text, lang):
-        pcm = await voice.tts(text, lang)
+        return await play(await voice.tts(text, lang))
+
+    async def play(pcm):
         u = voice.pcm_to_ulaw(pcm)
         for i in range(0, len(u), CHUNK):
             await ws.send_text(json.dumps({"event": "playAudio", "streamId": sid,
                 "media": {"contentType": "audio/x-mulaw", "sampleRate": SR, "payload": base64.b64encode(u[i:i + CHUNK]).decode()}}))
         return len(u) / SR   # seconds of audio queued
 
+    start = None
+
+    async def menu():
+        add_msg(order_id, "agent", " ".join(MENU.values()))
+        clips = await asyncio.gather(*(voice.tts(line, lang) for lang, line in MENU.items()))
+        await asyncio.sleep(await play(bytes(4000).join(clips)))
+
     async def respond(pcm):
-        nonlocal busy; busy = True; done = False
+        nonlocal busy, start
+        done = False
         try:
             o = db.get(order_id)
-            text = await voice.stt(bytes(pcm), o["lang"])
-            if text:
-                t, done = await handle_text(order_id, text)
+            text = await voice.stt(bytes(pcm), o["lang"] if start is not None else None)
+            if start is None:
+                if text: add_msg(order_id, "customer", text)
+                lang = choose_language(text)
+                if not lang:
+                    await menu()
+                else:
+                    db.update(order_id, lang=lang)
+                    start = len(json.loads(db.get(order_id)["transcript"]))
+                    t = await brain.turn(db.get(order_id), [])
+                    add_msg(order_id, "agent", t["reply"])
+                    await asyncio.sleep(await say(t["reply"], lang))
+            elif text:
+                t, done = await handle_text(order_id, text, start)
                 await asyncio.sleep(await say(t["reply"], t["language"]))
         except Exception as e: print("turn error:", e)
         if done:
@@ -250,8 +295,7 @@ async def vobiz_stream(ws: WebSocket, order_id):
     async def greet():
         nonlocal busy
         try:
-            o = db.get(order_id); t = await brain.turn(o, []); add_msg(order_id, "agent", t["reply"])
-            await asyncio.sleep(await say(t["reply"], t.get("language") or o["lang"]))
+            await menu()
         except Exception as e: print("greeting error:", e)
         busy = False
 
@@ -260,7 +304,7 @@ async def vobiz_stream(ws: WebSocket, order_id):
             m = json.loads(await ws.receive_text()); ev = m.get("event")
             if ev == "start":
                 st = m.get("start") or {}; sid = m.get("streamId") or st.get("streamId")
-                print("[WS] start:", m)
+                print("[WS] stream started")
                 if order_id is None:
                     order_id = _calling_order()
                     if order_id is None: print("[WS] no order for this call"); await ws.close(); return
@@ -274,6 +318,7 @@ async def vobiz_stream(ws: WebSocket, order_id):
                 elif voice_ms: sil_ms += ms; speech += a.tobytes()
                 if voice_ms >= 150 and (sil_ms >= 700 or len(speech) > SR * 2 * 15):
                     pcm, speech, voice_ms, sil_ms = bytes(speech), bytearray(), 0.0, 0.0
+                    busy = True
                     asyncio.create_task(respond(pcm))
             elif ev == "stop": break
     except WebSocketDisconnect: pass

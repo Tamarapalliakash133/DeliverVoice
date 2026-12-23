@@ -1,5 +1,10 @@
 /* DeliverCall frontend — plain JS, no build step. */
-const API_BASE = "https://delivervoice.onrender.com"; // set to e.g. "http://localhost:8000" if you serve this folder from a different server
+// Local dashboards must not send calls to the separately configured Render account.
+const localDashboard = location.protocol === "file:" || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+const viaTunnel = /\.ngrok(-free)?\.(app|dev|io)$/.test(location.hostname);
+const API_BASE = viaTunnel || location.hostname.endsWith(".onrender.com") || (localDashboard && location.port === "8000")
+  ? location.origin
+  : localDashboard ? "http://localhost:8000" : "https://delivervoice.onrender.com";
 
 // ---------- helpers ----------
 const $ = (s, r = document) => r.querySelector(s);
@@ -15,7 +20,7 @@ const META = {
 const LANG = { "hi-IN": "Hindi", "en-IN": "English", "te-IN": "Telugu", "ta-IN": "Tamil", "kn-IN": "Kannada" };
 
 const tag = s => `<span class="tag s-${esc(s)}">${esc(META[s]?.[0] || s)}</span>`;
-const lang = l => LANG[l] || l;
+const lang = l => LANG[l] || l || "Not selected";
 
 // Polls fn every `ms`, passes the result to render. Returns a stop function.
 function poll(fn, render, ms = 2000) {

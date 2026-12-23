@@ -1,11 +1,16 @@
 import os, io, re, wave, httpx, numpy as np
 
 
-GK = os.getenv("GNANI_API_KEY"); VOICE = os.getenv("GNANI_VOICE", "Nalini")
+RR_KEY = os.getenv("RAPIDROUTER_API_KEY")
+RR_BASE = os.getenv("RAPIDROUTER_BASE_URL", "https://rapidrouter.ai/api/v1").rstrip("/")
+TTS_MODEL = os.getenv("SARVAM_TTS_MODEL", "sarvam/bulbul-v3")
+STT_MODEL = os.getenv("SARVAM_STT_MODEL", "sarvam/saarika-v2")
+VOICE = os.getenv("SARVAM_VOICE", "ritu")
+LANGUAGE = os.getenv("SARVAM_LANGUAGE", "en-IN")
 def _env(k, d=""): return (os.getenv(k) or d).strip().strip("\"'")
 VB = dict(id=_env("VOBIZ_AUTH_ID"), token=_env("VOBIZ_AUTH_TOKEN"), caller=_env("VOBIZ_FROM_NUMBER"),
           host=_env("VOBIZ_API_HOST", "api.vobiz.ai"))
-VOBIZ_OK = all(VB[k] for k in ("id", "token", "caller")) and bool(GK)
+VOBIZ_OK = all(VB[k] for k in ("id", "token", "caller")) and bool(RR_KEY)
 SR = 16000      
 CALL_SR = 8000   
 
@@ -42,24 +47,25 @@ def pcm_to_ulaw(pcm: bytes) -> bytes:
 
 
 async def tts(text, lang):
-    """Gnani Timbre REST -> raw PCM16 mono at CALL_SR."""
+    """RapidRouter Sarvam TTS -> PCM16 mono at CALL_SR."""
     async with httpx.AsyncClient(timeout=30) as c:
-        r = await c.post("https://api.vachana.ai/api/v1/tts/inference", headers={"X-API-Key-ID": GK},
-            json={"text": text, "voice": VOICE, "model": "timbre-v2.5", "language": "en-IN", "speed": 1.0,
-                  "audio_config": {"sample_rate": SR, "num_channels": 1, "sample_width": 2}})
-    if r.status_code >= 400: raise RuntimeError(f"Gnani TTS {r.status_code}: {r.text[:200]}")
+        r = await c.post(f"{RR_BASE}/audio/speech", headers={"Authorization": f"Bearer {RR_KEY}"},
+            json={"model": TTS_MODEL, "input": text, "voice": VOICE, "language": lang or LANGUAGE,
+                  "response_format": "wav"})
+    if r.status_code >= 400: raise RuntimeError(f"RapidRouter Sarvam TTS {r.status_code}: {r.text[:200]}")
     return _resample(np.frombuffer(_pcm(r.content), dtype=np.int16), SR, CALL_SR).tobytes()
 
 async def stt(pcm, lang):
-    """Gnani Prisma REST. pcm = PCM16 @ CALL_SR. Comma-separated codes enable Hinglish-style code-switching."""
+    """RapidRouter Sarvam STT. pcm = PCM16 @ CALL_SR."""
     pcm = _resample(np.frombuffer(pcm, dtype=np.int16), CALL_SR, SR).tobytes()
     buf = io.BytesIO(); w = wave.open(buf, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes(pcm); w.close()
-    codes = "en-IN"   # English only
     async with httpx.AsyncClient(timeout=30) as c:
-        r = await c.post("https://api.vachana.ai/stt/v3", headers={"X-API-Key-ID": GK},
-                         files={"audio_file": ("a.wav", buf.getvalue(), "audio/wav")}, data={"language_code": codes})
-    if r.status_code >= 400: raise RuntimeError(f"Gnani STT {r.status_code}: {r.text[:200]}")
-    return (r.json().get("transcript") or "").strip()
+        r = await c.post(f"{RR_BASE}/audio/transcriptions", headers={"Authorization": f"Bearer {RR_KEY}"},
+                         files={"file": ("a.wav", buf.getvalue(), "audio/wav")},
+                         data={"model": STT_MODEL, "response_format": "json", **({"language": lang} if lang else {})})
+    if r.status_code >= 400: raise RuntimeError(f"RapidRouter Sarvam STT {r.status_code}: {r.text[:200]}")
+    d = r.json()
+    return (d.get("text") or d.get("transcript") or (d.get("data") or {}).get("text") or "").strip()
 
 
 def norm_phone(p):
@@ -76,7 +82,7 @@ async def vobiz_call(to, answer_url, hangup_url):
     caller = VB["caller"] if VB["caller"].startswith("+") else "+" + VB["caller"].lstrip("0")
     payload = {"from": caller, "to": norm_phone(to), "answer_url": answer_url, "answer_method": "POST",
                "hangup_url": hangup_url, "hangup_method": "POST"}
-    print("[VOBIZ] POST", url, payload)
+    print("[VOBIZ] Placing call from number ending", caller[-4:])
     async with httpx.AsyncClient(timeout=30) as c:
         r = await c.post(url, headers={"Content-Type": "application/json", "X-Auth-ID": VB["id"], "X-Auth-Token": VB["token"]}, json=payload)
     print("[VOBIZ]", r.status_code, r.text[:500])
