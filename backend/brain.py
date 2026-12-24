@@ -10,7 +10,7 @@ llm = ChatOpenAI(model=os.getenv("RAPIDROUTER_LLM_MODEL", "openai/gpt-4o-mini"),
 PROMPT = """You are DeliverCall, a polite voice agent phoning a customer on delivery day on behalf of the seller.
 ORDER: customer=<<C>>, product=<<P>>, COD amount=Rs <<A>>, address="<<ADDR>>", landmark="<<LM>>", current language=<<L>>.
 FLOW: (1) greet by name, say the parcel is out for delivery today, ask if they are available and in which slot: <<SLOTS>>.
-(2) read back the address+landmark, ask if correct (gate, floor, landmark changes). (3) close politely.
+(2) If they are not available today, explicitly ask "Is rescheduling required?" If yes, collect the preferred day/time and end with outcome=rescheduled. (3) For a delivery today, read back the address+landmark and ask if correct (gate, floor, landmark changes). (4) close politely.
 RULES: The customer already chose <<L>>. Reply only in that language, even if they switch. Use Telugu script for te-IN, Devanagari for hi-IN and English for en-IN. Do not ask about language again.
 The slot alone is NEVER enough to confirm a delivery. After the customer chooses a slot, your very next reply must read back the full address and landmark and ask whether they are correct. Do not set outcome=confirmed or end_call=true until the customer explicitly confirms the address or gives a corrected address.
 If the customer asks to cancel at any point, ask the reason once (unless already given), then end with outcome cancelled.
@@ -60,6 +60,33 @@ def _address_question(o, slot):
     return _result(o, slot=slot, reply=reply)
 
 
+def _reschedule_question(o):
+    """Ask the required rescheduling question when the customer is unavailable today."""
+    if o["lang"] == "te-IN":
+        reply = "డెలివరీని మరో రోజు లేదా సమయానికి మార్చాలా?"
+    elif o["lang"] == "hi-IN":
+        reply = "क्या डिलीवरी को किसी और दिन या समय पर शेड्यूल करना है?"
+    else:
+        reply = "Is rescheduling required?"
+    return _result(o, reply=reply)
+
+
+def _reschedule_reply(o, answer):
+    """Save the customer's preferred day/time as free text and close the call."""
+    text = (answer or "").strip()
+    lower = text.lower()
+    if re.search(r"\b(no|not required|no need|nahi|नहीं|లేదు)\b", lower):
+        reply = "Okay. A colleague will contact you to arrange the delivery." if o["lang"] == "en-IN" else "A colleague will contact you to arrange the delivery."
+        return _result(o, outcome="handoff", end_call=True, reason=text, reply=reply)
+    if o["lang"] == "te-IN":
+        reply = "సరే, మీకు అనుకూలమైన రోజు మరియు సమయాన్ని నమోదు చేశాను. ధన్యవాదాలు."
+    elif o["lang"] == "hi-IN":
+        reply = "ठीक है, मैंने आपकी पसंद का दिन और समय नोट कर लिया है। धन्यवाद।"
+    else:
+        reply = "Okay, I have noted your preferred day and time. Thank you."
+    return _result(o, outcome="rescheduled", end_call=True, slot=text, reply=reply)
+
+
 def _address_reply(o, answer):
     """Complete an address-confirmation turn after the selected slot is saved."""
     text = (answer or "").strip()
@@ -90,9 +117,16 @@ def _delivery_gate(o, hist):
     """Enforce slot -> address verification even when an LLM skips a required step."""
     if not hist or hist[-1]["role"] != "customer":
         return None
+    # The question must be explicit before a reschedule can be recorded.
+    previous_agent = hist[-2]["text"] if len(hist) >= 2 and hist[-2]["role"] == "agent" else ""
+    if previous_agent and ("reschedul" in previous_agent.lower() or "మార్చాలా" in previous_agent or "शेड्यूल करना" in previous_agent):
+        return _reschedule_reply(o, hist[-1]["text"])
     if o.get("slot"):
         return _address_reply(o, hist[-1]["text"])
     slot = _slot_from_text(hist[-1]["text"])
+    unavailable = re.search(r"\b(not available|unavailable|can't|cannot|won't be home|not at home|busy|out of town)\b", hist[-1]["text"], re.I)
+    if unavailable:
+        return _reschedule_question(o)
     return _address_question(o, slot) if slot else None
 
 async def turn(order, hist):

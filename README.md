@@ -24,7 +24,7 @@ uvicorn backend.main:app --port 8000      # UI + API at http://localhost:8000
 1. **Start calling customers** -> backend `POST https://api.vobiz.ai/api/v1/Account/{auth_id}/Call/` with `answer_url=<PUBLIC_BASE_URL>/vobiz/answer?order_id=N`.
 2. Phone rings. When answered, Vobiz fetches `/vobiz/answer`; we reply with XML containing a bidirectional `<Stream>` (mu-law 8 kHz) pointing to `wss://.../ws/vobiz/N`, followed by `<Hangup/>`.
 3. Over that WebSocket: `media` events (customer audio) -> Prisma STT -> LLM -> Timbre TTS -> `playAudio` events.
-4. Call ends -> outcome saved -> dashboard updates. No answer -> `/vobiz/hangup` marks it, retry after `RETRY_MINUTES`, then SMS fallback (logged only; Vobiz SMS not wired).
+4. Call ends -> outcome saved -> dashboard updates. If the customer is unavailable today, the voice agent explicitly asks **“Is rescheduling required?”**. A yes response stores the preferred day/time as free text and marks the order `rescheduled`; a no response is handed off to a colleague. No answer -> `/vobiz/hangup` marks it, retry after `RETRY_MINUTES`, then SMS fallback (logged only; Vobiz SMS not wired).
 
 If the customer starts speaking while the agent is playing TTS, the energy VAD confirms speech after `VAD_START_MS` and sends Vobiz `clearAudio`. This flushes queued audio, cancels the current agent task, and records the caller's new turn after they pause for `VAD_END_MS`.
 
