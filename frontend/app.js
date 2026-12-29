@@ -1,5 +1,4 @@
-/* DeliverCall frontend — plain JS, no build step. */
-// Local dashboards must not send calls to the separately configured Render account.
+
 const localDashboard = location.protocol === "file:" || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
 const viaTunnel = /\.ngrok(-free)?\.(app|dev|io)$/.test(location.hostname);
 const API_BASE = viaTunnel || location.hostname.endsWith(".onrender.com") || (localDashboard && location.port === "8000")
@@ -106,7 +105,7 @@ function mountAgent() {
     <div class="card row">
       <b>📱 Demo phone</b>
       <input type="text" id="ph" placeholder="+919876543210 — all calls ring this number"/>
-      <button class="btn sm ghost" id="phsave">Save</button>
+      <button class="btn sm ghost" id="phsave">save</button>
       <span class="muted" id="phnote">Empty = real customer numbers</span>
     </div>
     <div class="card" id="notice" style="display:none;border-color:#fcd34d;background:#fffbeb"></div>

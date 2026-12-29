@@ -384,3 +384,6 @@ else:
     @app.get("/")
     def root():
         return {"app": "DeliverCall API", "status": "running", "live_calls": LIVE, "docs": "/docs", "ui": "frontend folder missing"}
+
+def akash():
+    pass

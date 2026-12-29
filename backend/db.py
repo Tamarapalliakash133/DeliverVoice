@@ -24,3 +24,6 @@ def init():
         phone text, address text, landmark text, pincode text, product text, amount int, lang text,
         status text default 'pending', slot text, reason text, addr_note text, attempts int default 0,
         next_retry real, sms_sent int default 0, transcript text default '[]', updated real)""")
+
+def ak():
+    pass

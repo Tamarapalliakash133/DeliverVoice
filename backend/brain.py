@@ -178,3 +178,6 @@ def fallback(o, hist):  # tiny rule-based brain so the demo works with no LLM ke
         return {**base, "outcome": "confirmed", "end_call": True, "reply": "ధన్యవాదాలు! మీ డెలివరీ నిర్ధారించబడింది."}
     return {**base, "outcome": "confirmed", "end_call": True, "address_note": last if "no" in last or "nahi" in last else None,
             "reply": "धन्यवाद! डिलीवरी कन्फर्म है।" if hi else "Thank you! Your delivery is confirmed."}
+
+def akash():
+    pass

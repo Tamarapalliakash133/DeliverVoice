@@ -101,3 +101,7 @@ async def vobiz_call(to, answer_url, hangup_url):
 async def send_sms(phone, body):
     
     print("[SMS fallback]", phone, body)
+
+
+def akash():
+    pass

@@ -19,3 +19,7 @@ def run(force=False):
         aid = 1 if i < 5 else 2
         db.q("insert into orders(agent_id,seq,customer,phone,address,landmark,pincode,product,amount,lang) values(?,?,?,?,?,?,?,?,?,?)",
              (aid, i+1, *r[:5], r[5], r[6], ""))
+
+
+def akash():
+    pass
