@@ -6,3 +6,5 @@ python-dotenv
 numpy
 langchain-openai
 langchain-core
+langchain-schema
+langchain-embeddings
